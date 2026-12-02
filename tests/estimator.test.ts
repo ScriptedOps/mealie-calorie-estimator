@@ -162,12 +162,12 @@ describe("buildNutritionPatch", () => {
     expect(patch.extras.calorie_estimator_total_kcal).toBe("500")
   })
 
-  it("handles zero total kcal", () => {
+  it("clears per-serving fields and suppresses partial totals for unmatched foods", () => {
     const result: EstimateResult = {
       slug: "test",
       servings: 4,
-      totalNutrients: n(0),
-      perServingNutrients: n(0),
+      totalNutrients: n(100),
+      perServingNutrients: n(25, { proteinPer100g: 5 }),
       matchedCount: 0,
       unmatchedCount: 3,
       unmatchedIngredients: ["salt", "pepper", "herbs"],
@@ -176,7 +176,8 @@ describe("buildNutritionPatch", () => {
 
     const patch = buildNutritionPatch(result, "ghi789")
 
-    expect(patch.nutrition.calories).toBe("0")
+    expect(patch.nutrition.calories).toBeNull()
+    expect(patch.nutrition.proteinContent).toBeNull()
     expect(patch.extras.calorie_estimator_total_kcal).toBeUndefined()
     expect(patch.extras.calorie_estimator_unmatched).toBe(JSON.stringify(["salt", "pepper", "herbs"]))
   })

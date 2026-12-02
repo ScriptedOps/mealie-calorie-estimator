@@ -2,7 +2,7 @@ import { config } from "../config.js"
 import { logger } from "../utils/logger.js"
 import { getCachedNutrients, setCachedNutrients } from "../utils/cache.js"
 import { waitForRateLimit, RateLimitType } from "../utils/rate-limiter.js"
-import type { OffNutriments, OffProduct, OffSearchResult, NutrientSet } from "../types.js"
+import type { OffProduct, OffSearchResult, OffProductResult, NutrientSet } from "../types.js"
 
 export interface OffLookupResult {
   nutrients: NutrientSet | null
@@ -10,31 +10,34 @@ export interface OffLookupResult {
   productName: string | null
 }
 
-const OFF_NUTRIENT_FIELDS = ["product_name", "nutriments"].join(",")
+const OFF_NUTRIENT_FIELDS = ["code", "product_name", "nutriments", "no_nutrition_data"].join(",")
+
+const MAX_CANDIDATES = 5
 
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504])
 
-async function fetchWithRetry(url: string, query: string): Promise<Response | null> {
+async function fetchWithRetry(url: string, query: string, rateLimit: RateLimitType): Promise<Response | null> {
   const { maxRetries, retryBackoffMs, userAgent } = config.openFoodFacts
   let lastResponse: Response | null = null
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (attempt > 0) {
       const delay = retryBackoffMs * 2 ** (attempt - 1)
-      logger.debug({ query, attempt, delay }, "Retrying OFF search after backoff")
+      logger.debug({ query, attempt, delay }, "Retrying OFF request after backoff")
       await new Promise((resolve) => setTimeout(resolve, delay))
     }
 
+    await waitForRateLimit(rateLimit)
     try {
       const res = await fetch(url, { headers: { "User-Agent": userAgent } })
       if (res.ok || !RETRYABLE_STATUS.has(res.status)) {
         return res
       }
       lastResponse = res
-      logger.debug({ query, attempt, status: res.status }, "OFF search returned retryable status")
+      logger.debug({ query, attempt, status: res.status }, "OFF request returned retryable status")
     } catch (err) {
       lastResponse = null
-      logger.debug({ query, attempt, err: (err as Error).message }, "OFF search request failed")
+      logger.debug({ query, attempt, err: (err as Error).message }, "OFF request failed")
     }
   }
 
@@ -45,104 +48,131 @@ function gramsToMg(value: number | null): number | null {
   return value === null ? null : Math.round(value * 1000 * 10) / 10
 }
 
-function extractNutrients(n: OffNutriments): NutrientSet {
-  const fat = n["fat_100g"] ?? null
-  const saturated = n["saturated-fat_100g"] ?? null
-  const trans = n["trans-fat_100g"] ?? null
+function readAmount(value: unknown, max: number): number | null {
+  const amount = typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value.trim())
+    ? Number(value)
+    : value
+  return typeof amount === "number" && Number.isFinite(amount) && amount >= 0 && amount <= max
+    ? amount
+    : null
+}
 
-  let unsaturated: number | null = null
-  if (fat !== null) {
-    const s = saturated ?? 0
-    const t = trans ?? 0
-    unsaturated = Math.round((fat - s - t) * 10) / 10
-  }
+function extractNutrients(product: OffProduct): NutrientSet | null {
+  if (product.no_nutrition_data === true || product.no_nutrition_data === "on") return null
+  const n = product.nutriments
+  if (!n || typeof n !== "object" || Array.isArray(n)) return null
+
+  const kj = readAmount(n["energy-kj_100g"], 900 * 4.184)
+  const kcal = readAmount(n["energy-kcal_100g"], 900) ?? (kj === null ? null : kj / 4.184)
+  if (kcal === null) return null
+
+  const grams = (key: string) => readAmount(n[key], 100)
+  const fat = grams("fat_100g")
+  const saturated = grams("saturated-fat_100g")
+  const trans = grams("trans-fat_100g")
+  const unsaturated = fat !== null && saturated !== null && trans !== null && fat >= saturated + trans
+    ? Math.round((fat - saturated - trans) * 10) / 10
+    : null
 
   return {
-    kcalPer100g: n["energy-kcal_100g"] ?? null,
-    proteinPer100g: n["proteins_100g"] ?? null,
-    carbsPer100g: n["carbohydrates_100g"] ?? null,
+    kcalPer100g: kcal,
+    proteinPer100g: grams("proteins_100g"),
+    carbsPer100g: grams("carbohydrates_100g"),
     fatPer100g: fat,
     saturatedFatPer100g: saturated,
     transFatPer100g: trans,
     unsaturatedFatPer100g: unsaturated,
-    fiberPer100g: n["fiber_100g"] ?? null,
-    sugarPer100g: n["sugars_100g"] ?? null,
-    sodiumPer100g: gramsToMg(n["sodium_100g"] ?? null),
-    cholesterolPer100g: gramsToMg(n["cholesterol_100g"] ?? null),
+    fiberPer100g: grams("fiber_100g"),
+    sugarPer100g: grams("sugars_100g"),
+    sodiumPer100g: gramsToMg(grams("sodium_100g")),
+    cholesterolPer100g: gramsToMg(grams("cholesterol_100g")),
   }
 }
 
-async function searchProduct(query: string): Promise<OffProduct | null> {
+async function fetchJson<T>(url: string, query: string, rateLimit: RateLimitType): Promise<T | null> {
+  const res = await fetchWithRetry(url, query, rateLimit)
+  if (!res?.ok) {
+    logger.warn({ status: res?.status, query, rateLimit }, "OFF request failed after retries or returned an error")
+    return null
+  }
+
+  try {
+    return await res.json() as T
+  } catch {
+    logger.warn({ query, rateLimit }, "OFF returned non-JSON response")
+    return null
+  }
+}
+
+async function searchProducts(query: string): Promise<OffProduct[]> {
   const params = new URLSearchParams({
     q: query,
     langs: config.openFoodFacts.language,
-    page_size: "1",
+    page_size: String(MAX_CANDIDATES),
     fields: OFF_NUTRIENT_FIELDS,
   })
-
   const url = `${config.openFoodFacts.searchBaseUrl}/search?${params}`
+  const data = await fetchJson<OffSearchResult>(url, query, RateLimitType.Search)
+  return Array.isArray(data?.hits) ? data.hits.slice(0, MAX_CANDIDATES).filter(Boolean) : []
+}
 
-  await waitForRateLimit(RateLimitType.Search)
+async function fetchProduct(code: string): Promise<OffProduct | null> {
+  const params = new URLSearchParams({ fields: OFF_NUTRIENT_FIELDS })
+  const url = `${config.openFoodFacts.baseUrl}/api/v2/product/${code}.json?${params}`
+  const data = await fetchJson<OffProductResult>(url, code, RateLimitType.Product)
+  return data?.status === 1 ? data.product ?? null : null
+}
 
-  const res = await fetchWithRetry(url, query)
+function hasMacronutrients(nutrients: NutrientSet): boolean {
+  return nutrients.proteinPer100g !== null && nutrients.carbsPer100g !== null && nutrients.fatPer100g !== null
+}
 
-  if (!res) {
-    logger.warn({ query }, "OFF search failed after retries")
-    return null
-  }
-
-  if (!res.ok) {
-    logger.warn({ status: res.status, query }, "OFF search returned error")
-    return null
-  }
-
-  let data: OffSearchResult
-  try {
-    data = (await res.json()) as OffSearchResult
-  } catch {
-    logger.warn({ query }, "OFF returned non-JSON response")
-    return null
-  }
-
-  if (!data.hits || data.hits.length === 0) {
-    return null
-  }
-
-  return data.hits[0]
+function normalizeName(name: string): string {
+  return name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()
 }
 
 export async function lookupNutrients(foodName: string, unitName?: string): Promise<OffLookupResult> {
   const cached = getCachedNutrients(foodName)
-  if (cached) {
+  if (cached && typeof cached.kcalPer100g === "number" && cached.kcalPer100g <= 900
+    && Object.values(cached).every((value) => value === null || (Number.isFinite(value) && value >= 0))) {
     logger.debug({ foodName }, "Cache hit for food")
     return { nutrients: cached, matched: true, productName: foodName }
   }
 
-  let searchTerm = foodName
-  if (unitName && searchTerm.toLowerCase().startsWith(unitName.toLowerCase())) {
-    searchTerm = searchTerm.slice(unitName.length).trim()
+  let searchTerm = foodName.trim()
+  const unit = unitName?.trim().toLowerCase()
+  if (unit && searchTerm.toLowerCase().startsWith(`${unit} `)) {
+    searchTerm = searchTerm.slice(unit.length).trim()
   }
 
-  const product = await searchProduct(searchTerm)
+  const candidates = searchTerm ? await searchProducts(searchTerm) : []
+  const normalizedTerm = normalizeName(searchTerm)
+  const exact = (product: OffProduct) => typeof product.product_name === "string"
+    && normalizeName(product.product_name) === normalizedTerm
+  candidates.sort((a, b) => Number(exact(b)) - Number(exact(a)))
 
-  if (!product) {
-    logger.debug({ foodName }, "No OFF match found")
-    return { nutrients: null, matched: false, productName: null }
+  const fetchedCodes = new Set<string>()
+  for (const candidate of candidates) {
+    let nutrients = extractNutrients(candidate)
+    let productName = candidate.product_name ?? null
+    const code = candidate.code
+    if ((!nutrients || !hasMacronutrients(nutrients)) && typeof code === "string"
+      && /^\d+$/.test(code) && !fetchedCodes.has(code)) {
+      fetchedCodes.add(code)
+      const product = await fetchProduct(code)
+      if (product) {
+        nutrients = extractNutrients(product)
+        productName = product.product_name || productName
+      }
+    }
+
+    if (nutrients) {
+      logger.debug({ foodName, product: productName }, "OFF match found")
+      setCachedNutrients(foodName, nutrients)
+      return { nutrients, matched: true, productName }
+    }
   }
 
-  if (!product.nutriments) {
-    logger.debug({ foodName, product: product.product_name }, "OFF match has no nutrient data")
-    return { nutrients: null, matched: false, productName: product.product_name }
-  }
-
-  const nutrients = extractNutrients(product.nutriments)
-
-  if (nutrients.kcalPer100g === null) {
-    logger.debug({ foodName, product: product.product_name }, "OFF match has no kcal data")
-    return { nutrients: null, matched: false, productName: product.product_name }
-  }
-
-  logger.debug({ foodName, product: product.product_name }, "OFF match found")
-  setCachedNutrients(foodName, nutrients)
-  return { nutrients, matched: true, productName: product.product_name }
+  logger.debug({ foodName, candidates: candidates.length }, "No OFF match with usable nutrition")
+  return { nutrients: null, matched: false, productName: candidates[0]?.product_name ?? null }
 }

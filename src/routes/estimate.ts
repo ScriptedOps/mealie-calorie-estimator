@@ -28,7 +28,9 @@ async function processEstimate(slug: string): Promise<void> {
 
     logger.info({ slug, calories, tags: tagSlugs }, "On-demand estimation complete")
     handle.complete("processed", [
-      `Set calories: ${calories ?? "?"} kcal/serving`,
+      unmatchedCount > 0
+        ? `Nutrition incomplete: ${unmatchedCount} unmatched ingredient(s)`
+        : `Set calories: ${calories ?? "?"} kcal/serving`,
       `Auto-tags: ${tagSlugs.join(", ")}`,
     ], { nutrients: perServingNutrients, matchedCount, unmatchedCount })
   } catch (err) {

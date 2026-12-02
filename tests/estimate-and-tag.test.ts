@@ -87,6 +87,65 @@ describe("estimateAndTag", () => {
     expect(patch.extras?.calorie_estimator_total_kcal).toBe("2000")
   })
 
+  it("clears stale estimated nutrition and calorie tags for an incomplete recipe", async () => {
+    vi.mocked(estimateRecipe).mockResolvedValue({
+      slug: "test",
+      servings: 4,
+      totalNutrients: nutrients(null),
+      perServingNutrients: nutrients(null),
+      matchedCount: 1,
+      unmatchedCount: 1,
+      unmatchedIngredients: ["rolled oats"],
+      matchedIngredients: [],
+    })
+    const recipe = makeRecipe({
+      extras: {
+        calorie_estimator_hash: "oldhash",
+        calorie_estimator_total_kcal: "2000",
+        calorie_estimator_tags: JSON.stringify(["Calories:Moderate"]),
+      },
+      tags: [
+        { id: "1", slug: "Calories:Moderate", name: "Calories:Moderate", groupId: null },
+        { id: "2", slug: "breakfast", name: "Breakfast", groupId: null },
+      ],
+    })
+
+    const result = await estimateAndTag(recipe, "newhash")
+
+    const patch = vi.mocked(patchRecipe).mock.calls[0][1]
+    expect(patch.nutrition?.calories).toBeNull()
+    expect(patch.extras?.calorie_estimator_total_kcal).toBeUndefined()
+    expect(patch.extras?.calorie_estimator_unmatched).toBe(JSON.stringify(["rolled oats"]))
+    expect(patch.tags?.map((tag) => tag.slug)).toEqual(["breakfast", "Digest:Unknown"])
+    expect(result.calories).toBeNull()
+  })
+
+  it("leaves acknowledged manual nutrition intact when a rerun is incomplete", async () => {
+    vi.mocked(estimateRecipe).mockResolvedValue({
+      slug: "test",
+      servings: 4,
+      totalNutrients: nutrients(null),
+      perServingNutrients: nutrients(null),
+      matchedCount: 0,
+      unmatchedCount: 1,
+      unmatchedIngredients: ["Nutella"],
+      matchedIngredients: [],
+    })
+    const recipe = makeRecipe({
+      extras: {
+        calorie_estimator_hash: "oldhash",
+        calorie_estimator_note: "Manual — preserved existing calorie entry",
+      },
+    })
+
+    await estimateAndTag(recipe, "newhash")
+
+    const patch = vi.mocked(patchRecipe).mock.calls[0][1]
+    expect(patch.nutrition).toBeUndefined()
+    expect(patch.extras?.calorie_estimator_note).toBe(recipe.extras?.calorie_estimator_note)
+    expect(patch.extras?.calorie_estimator_unmatched).toBe(JSON.stringify(["Nutella"]))
+  })
+
   it("drops the previous calorie total when the new estimate has none", async () => {
     vi.mocked(estimateRecipe).mockResolvedValue({
       slug: "test",

@@ -35,13 +35,23 @@ This small service enriches [Mealie](https://mealie.io/) (self-hosted recipe man
 
 1. **Listening for webhooks** triggered when a recipe is created or updated.
 2. **Resolving ingredients** — each `food.name` is searched on Open Food Facts, with an optional LLM estimate per 100g when there is no match.
-3. **Patching nutrition** back into Mealie's nutrition fields.
+3. **Patching nutrition** back into Mealie when every ingredient can be estimated.
 
 Unit conversion uses a built-in table for common units. Custom units and unitless counts (e.g. "2 avocado") are treated like "piece" and estimated via LLM when enabled. A SHA256 hash of the ingredients skips re-estimation when nothing changed, and manually entered calories are preserved.
 
+### Open Food Facts lookup
+
+The [Search-a-licious index](https://github.com/openfoodfacts/search-a-licious/blob/main/data/config/openfoodfacts.yml) returns up to five candidate hits per ingredient. Hits can include a name and barcode with incomplete or absent `nutriments`. The estimator prefers exact normalized product names, then checks the remaining hits in search order. For a hit missing valid energy or a core macronutrient, it can request the product by barcode using the [Open Food Facts v2 product API](https://openfoodfacts.github.io/openfoodfacts-server/api/ref-v2/).
+
+A usable match requires finite, plausible energy per 100 g. When only kJ per 100 g is available, it is converted to kcal. Missing or invalid optional nutrients stay unknown. The lookup retains the nutrient cache, uses separate search and barcode rate limits, and retries transient failures. An AI provider is optional.
+
+When any ingredient is unmatched, including an ingredient with no usable quantity or unit conversion, the estimator records the unmatched names and withholds recipe totals and calorie-range tags. It clears previously estimated nutrition for the recipe and preserves manual nutrition. Use `POST /estimate` to rerun a recipe whose ingredient hash is already up to date, including recipes that previously had incomplete results.
+
+Future food composition sources can plug into the estimator's ordered nutrient provider list. Providers normalize dataset-specific records and units to the shared `NutrientSet` format per 100 g, and return no match to continue to the next provider. The Australian Food Composition Database and AUSNUT will be separate integrations.
+
 ### Auto-Tagging
 
-Every estimated recipe gets up to two auto-tags applied in Mealie: one for calorie range and one for digestibility.
+A complete estimate can receive a calorie-range tag and a digestibility tag. An incomplete estimate receives `Digest:Unknown` or its localized equivalent.
 
 **Calorie tags** (per serving):
 
@@ -128,7 +138,7 @@ It's recommended to install it next to your Mealie instance using docker-compose
 | `OFF_LANGUAGE` | `de` | Open Food Facts search language(s) |
 | `OFF_USER_AGENT` | `mealie-calorie-estimator/<version>` | `User-Agent` sent to Open Food Facts. Set your own, e.g. `MealieCalorieEstimator/1.0 (your@email.com)` — replace the placeholder email with a contact address |
 | `OFF_SEARCH_BASE_URL` | `https://search.openfoodfacts.org` | Open Food Facts search API base URL |
-| `OFF_BASE_URL` | `https://world.openfoodfacts.org` | Open Food Facts base URL |
+| `OFF_BASE_URL` | `https://world.openfoodfacts.org` | Open Food Facts v2 barcode product API base URL |
 | `OFF_MAX_RETRIES` | `3` | Retries for transient OFF search errors (429/5xx) |
 | `OFF_RETRY_BACKOFF_MS` | `500` | Base backoff between retries (doubles each attempt) |
 | `LLM_ENABLED` | `false` | Enable LLM fallback for custom units and unmatched foods |

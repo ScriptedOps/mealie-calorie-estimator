@@ -75,22 +75,15 @@ export interface OffSearchResult {
 }
 
 export interface OffProduct {
-  product_name: string
-  nutriments?: OffNutriments
-  nutriscore_grade?: string
+  code?: string
+  product_name?: string
+  nutriments?: Record<string, unknown>
+  no_nutrition_data?: boolean | string
 }
 
-export interface OffNutriments {
-  "energy-kcal_100g": number | null
-  "proteins_100g": number | null
-  "carbohydrates_100g": number | null
-  "fat_100g": number | null
-  "saturated-fat_100g": number | null
-  "trans-fat_100g": number | null
-  "fiber_100g": number | null
-  "sugars_100g": number | null
-  "sodium_100g": number | null
-  "cholesterol_100g": number | null
+export interface OffProductResult {
+  status: number
+  product?: OffProduct
 }
 
 export interface AppriseWebhookPayload {

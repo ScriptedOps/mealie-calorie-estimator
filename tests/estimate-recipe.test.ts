@@ -86,7 +86,7 @@ function queryOf(input: RequestInfo | URL): string {
 }
 
 describe("estimateRecipe", () => {
-  it("matches ingredients concurrently and aggregates nutrients in order", async () => {
+  it("reports ingredient matches in order and withholds incomplete totals", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const query = queryOf(input)
       if (query === "Milch") return hitsResponse({ "energy-kcal_100g": 48, "proteins_100g": 3.5 }, "Milch")
@@ -108,10 +108,20 @@ describe("estimateRecipe", () => {
     expect(result.unmatchedIngredients).toEqual(["Unbekannt"])
     expect(result.matchedIngredients.map((i) => i.name)).toEqual(["Milch", "Unbekannt", "Brot"])
     expect(result.matchedIngredients.filter((i) => i.matched).map((i) => i.name)).toEqual(["Milch", "Brot"])
-    expect(result.totalNutrients.kcalPer100g).toBe(298)
-    expect(result.totalNutrients.proteinPer100g).toBeCloseTo(12.5, 1)
-    expect(result.perServingNutrients.kcalPer100g).toBe(75)
+    expect(result.totalNutrients.kcalPer100g).toBeNull()
+    expect(result.totalNutrients.proteinPer100g).toBeNull()
+    expect(result.perServingNutrients.kcalPer100g).toBeNull()
     expect(result.matchedIngredients.filter((i) => i.matched).map((i) => i.grams)).toEqual([100, 100])
+  })
+
+  it("reports unparsed ingredients and ingredients with no quantity", async () => {
+    const result = await estimateRecipe(makeRecipe([
+      { ...ingredient("peanut butter", 0), quantity: null },
+      { ...ingredient("salt", 0), food: null, display: "salt to taste" },
+    ]))
+
+    expect(result.unmatchedIngredients).toEqual(["peanut butter", "salt to taste"])
+    expect(result.perServingNutrients.kcalPer100g).toBeNull()
   })
 
   describe("servings resolution", () => {
