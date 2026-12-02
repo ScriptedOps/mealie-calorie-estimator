@@ -21,7 +21,7 @@ mealie-calorie-estimator
 
 <!-- List features as bullet points -->
 
-- Estimates nutrition from [Open Food Facts](https://world.openfoodfacts.org/) (configurable language)
+- Uses AFCD and AUSNUT for Australian generic foods when catalogues are installed, with [Open Food Facts](https://world.openfoodfacts.org/) for packaged products
 - Optional LLM fallback for unmatched foods, custom units (Dose, Glas, Päckchen, Bund), and unitless counts
 - Built-in unit conversion (g, kg, tbsp, tsp, cup, oz, lb)
 - Skips re-estimation via a SHA256 ingredient hash and preserves manually entered calories
@@ -34,24 +34,58 @@ mealie-calorie-estimator
 This small service enriches [Mealie](https://mealie.io/) (self-hosted recipe manager) with nutritional data by:
 
 1. **Listening for webhooks** triggered when a recipe is created or updated.
-2. **Resolving ingredients** — each `food.name` is searched on Open Food Facts, with an optional LLM estimate per 100g when there is no match.
+2. **Resolving ingredients** — structured Mealie ingredients are matched to the Australian catalogues and Open Food Facts, with an optional LLM fallback.
 3. **Patching nutrition** back into Mealie when every ingredient can be estimated.
 
-Unit conversion uses a built-in table for common units. Custom units and unitless counts (e.g. "2 avocado") are treated like "piece" and estimated via LLM when enabled. A SHA256 hash of the ingredients skips re-estimation when nothing changed, and manually entered calories are preserved.
+The estimator uses Mealie’s structured `food.name`, `quantity` and `unit` fields, including recipes imported through My Kitchen. Keep the original ingredient line in `originalText` or `display` and qualifiers such as “about” or “to taste” in the text or note. A positive structured quantity takes precedence. If missing, the estimator can recover leading decimals, fractions or ranges from the original line. For a range such as “500–600 g potatoes” it uses the midpoint and records the source line, quantity method, mass method and nutrient source.
+
+### Australian food catalogues
+
+Download the **Nutrient profiles** workbook from [AFCD Release 3](https://www.foodstandards.gov.au/science-data/food-nutrient-databases/afcd/data-files) and the **Food nutrient profiles** workbook from [AUSNUT 2023](https://www.foodstandards.gov.au/science-data/food-nutrient-databases/ausnut/data-files). © Food Standards Australia New Zealand. The datasets are distributed by FSANZ under their [data licence](https://www.foodstandards.gov.au/science-data/monitoringnutrients/afcd/datauserlicenceagreement).
+
+Convert each workbook with the provided Python 3 importer. Install `openpyxl` in your Python environment for XLSX input, or export the nutrient profiles sheet as UTF-8 CSV and pass the CSV to the same command for a standard-library-only import.
+
+```sh
+mkdir -p data
+python3 scripts/import-australian-foods.py /path/to/afcd-profiles.xlsx data/afcd.json
+python3 scripts/import-australian-foods.py /path/to/ausnut-profiles.xlsx data/ausnut.json
+```
+
+Set `AFCD_DATA_PATH` and `AUSNUT_DATA_PATH` to the generated files. For containers, mount the files somewhere readable by the app and use paths inside the container. Each catalogue loads once per process. Restart after replacing files and use `POST /estimate` to recalculate unchanged recipes. The datasets are installed separately from the app. Generic lookup tries AFCD, then AUSNUT, using exact profile names and reviewed aliases for common ingredients. Unmatched names fall through to the existing packaged-product lookup and optional LLM policy. An AI provider is optional.
+
+### Home cooking measurements
+
+The default Australian profile uses a 250 mL cup, 20 mL tablespoon and 5 mL teaspoon. Set `COOKING_MEASUREMENTS=legacy` for the earlier 240 mL cup and 15 mL tablespoon defaults. Explicit food-specific gram conversions in Mealie are honoured. Volume-to-mass conversion uses known food densities, for example olive oil at 0.91 g/mL, milk at 1.03 g/mL and loosely grated parmesan at 0.40 g/mL. Plain water contributes zero nutrition, including when it has no measured quantity.
+
+Built-in count values are approximate edible weights, excluding the parts normally discarded in preparation. Weigh ingredients when size materially affects the recipe.
+
+| Food and measure | Approximate edible mass |
+| --- | ---: |
+| Medium potato | 150 g |
+| Medium trimmed leek | 100 g |
+| Brown onion | 110 g |
+| Carrot | 60 g |
+| Large egg without shell | 50 g |
+| Garlic clove | 3 g |
+| Bacon rasher or slice | 25 g |
+
+For recognised herbs, spices and salt, an unmeasured amount, “to taste”, pinch or dash defaults to 0.5 g per entry or per explicitly counted pinch/dash, up to four. Set `COOKING_SEASONING_GRAMS` to change the estimate, or set it to `0` to require a measurement. A seasoning still needs a matching nutrient profile. Unknown foods and unrecognised measures remain unresolved.
+
+### Calculation status
+
+The recipe extra `calorie_estimator_status` records `complete` when all ingredients contribute known energy without approximation, `estimated` when energy is covered using one or more estimates, and `incomplete` when the recipe lacks reliable energy coverage. `calorie_estimator_provenance` records the details for each ingredient. Each nutrient is totalled independently, and a missing value for any ingredient leaves that nutrient unknown for the whole recipe. Complete and estimated statuses describe energy coverage.
+
+An incomplete calculation stores unmatched names and withholds recipe totals and calorie-range tags. Previously estimated fields are cleared to prevent stale values from appearing current. Manual nutrition takes priority on webhook, backfill and on-demand runs.
 
 ### Open Food Facts lookup
 
 The [Search-a-licious index](https://github.com/openfoodfacts/search-a-licious/blob/main/data/config/openfoodfacts.yml) returns up to five candidate hits per ingredient. Hits can include a name and barcode with incomplete or absent `nutriments`. The estimator prefers exact normalized product names, then checks the remaining hits in search order. For a hit missing valid energy or a core macronutrient, it can request the product by barcode using the [Open Food Facts v2 product API](https://openfoodfacts.github.io/openfoodfacts-server/api/ref-v2/).
 
-A usable match requires finite, plausible energy per 100 g. When only kJ per 100 g is available, it is converted to kcal. Missing or invalid optional nutrients stay unknown. The lookup retains the nutrient cache, uses separate search and barcode rate limits, and retries transient failures. An AI provider is optional.
-
-When any ingredient is unmatched, including an ingredient with no usable quantity or unit conversion, the estimator records the unmatched names and withholds recipe totals and calorie-range tags. It clears previously estimated nutrition for the recipe and preserves manual nutrition. Use `POST /estimate` to rerun a recipe whose ingredient hash is already up to date, including recipes that previously had incomplete results.
-
-Future food composition sources can plug into the estimator's ordered nutrient provider list. Providers normalize dataset-specific records and units to the shared `NutrientSet` format per 100 g, and return no match to continue to the next provider. The Australian Food Composition Database and AUSNUT will be separate integrations.
+A usable match requires finite, plausible energy per 100 g. When only kJ per 100 g is available, it is converted to kcal. Missing or invalid optional nutrients stay unknown. The lookup retains the nutrient cache, uses separate search and barcode rate limits, and retries transient failures. Recipe estimation requires the ingredient name to appear in the selected product name or its brand-qualified name. Legacy cache entries without a product name are refreshed so the selected product can be validated and recorded.
 
 ### Auto-Tagging
 
-A complete estimate can receive a calorie-range tag and a digestibility tag. An incomplete estimate receives `Digest:Unknown` or its localized equivalent.
+A complete or estimated calculation can receive a calorie-range tag and a digestibility tag. An incomplete estimate receives `Digest:Unknown` or its localized equivalent.
 
 **Calorie tags** (per serving):
 
@@ -135,6 +169,10 @@ It's recommended to install it next to your Mealie instance using docker-compose
 | `MEALIE_URL` | `http://mealie:9000` | Mealie instance URL |
 | `MEALIE_API_TOKEN` | — | **Required.** Default Mealie service account token. Used unless a per-household token matches |
 | `MEALIE_API_TOKEN_<HOUSEHOLD_ID>` | — | Optional per-household token override. Set e.g. `MEALIE_API_TOKEN_my_household` to use a different token for recipes in that household. Non-alphanumeric characters in the household ID are replaced with `_` for lookup (e.g. a UUID `f0d4ec80-a7ae-4315-8c43-a3e4ed0ca01f` becomes `MEALIE_API_TOKEN_f0d4ec80_a7ae_4315_8c43_a3e4ed0ca01f`) |
+| `AFCD_DATA_PATH` | — | Path to the imported AFCD Release 3 JSON catalogue |
+| `AUSNUT_DATA_PATH` | — | Path to the imported AUSNUT 2023 JSON catalogue |
+| `COOKING_MEASUREMENTS` | `au` | Australian volumes, or `legacy` for 240 mL cups and 15 mL tablespoons |
+| `COOKING_SEASONING_GRAMS` | `0.5` | Grams per small unmeasured seasoning portion. Set `0` to disable |
 | `OFF_LANGUAGE` | `de` | Open Food Facts search language(s) |
 | `OFF_USER_AGENT` | `mealie-calorie-estimator/<version>` | `User-Agent` sent to Open Food Facts. Set your own, e.g. `MealieCalorieEstimator/1.0 (your@email.com)` — replace the placeholder email with a contact address |
 | `OFF_SEARCH_BASE_URL` | `https://search.openfoodfacts.org` | Open Food Facts search API base URL |
@@ -151,7 +189,7 @@ It's recommended to install it next to your Mealie instance using docker-compose
 | `LLM_MAX_TOKENS_NUTRIENTS` | `200` | Max tokens for nutrient estimation responses |
 | `ESTIMATE_STRATEGY` | `all` | Estimation strategy: `all` (estimate every recipe) or `tagged` (only estimate recipes with the `ESTIMATE_TAG` tag) |
 | `ESTIMATE_TAG` | `estimate` | Tag name to check when `ESTIMATE_STRATEGY=tagged` |
-| `NUTRIENT_SOURCE` | `off` | Where nutrient values per 100g come from: `off` (Open Food Facts first, LLM fallback) or `llm` (LLM first, Open Food Facts fallback). `llm` requires `LLM_ENABLED=true` and is usually more accurate for plain ingredients, since Open Food Facts search returns packaged products (e.g. "cherry tomatoes" can match a pizza) |
+| `NUTRIENT_SOURCE` | `off` | Fallback order after Australian catalogues. `off` tries Open Food Facts first and `llm` tries the optional LLM first |
 | `TAG_LOCALE` | `en` | Language of auto-generated tags: `en` or `de`. Independent of `OFF_LANGUAGE`; changing it replaces existing auto-tags on the next run |
 | `EVENT_DEBOUNCE_MS` | `2000` | Quiet period before a recipe event is processed. Bursts of rapid saves for the same recipe are coalesced into one run and all writes for a recipe are serialized, so concurrent patches cannot duplicate ingredients |
 | `MEALIE_RECIPE_URL_TEMPLATE` | `${MEALIE_URL}/recipe/{slug}` | URL template for recipe links on the history page, `{slug}` is replaced with the recipe slug |

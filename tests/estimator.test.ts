@@ -122,6 +122,7 @@ describe("computeIngredientHash", () => {
 describe("buildNutritionPatch", () => {
   it("builds patch with all nutrients per serving", () => {
     const result: EstimateResult = {
+      status: "complete",
       slug: "test",
       servings: 4,
       totalNutrients: n(1400, { proteinPer100g: 40, fatPer100g: 60 }),
@@ -145,6 +146,7 @@ describe("buildNutritionPatch", () => {
 
   it("builds patch with empty nutrition when no servings", () => {
     const result: EstimateResult = {
+      status: "complete",
       slug: "test",
       servings: null,
       totalNutrients: n(500),
@@ -164,6 +166,7 @@ describe("buildNutritionPatch", () => {
 
   it("clears per-serving fields and suppresses partial totals for unmatched foods", () => {
     const result: EstimateResult = {
+      status: "complete",
       slug: "test",
       servings: 4,
       totalNutrients: n(100),

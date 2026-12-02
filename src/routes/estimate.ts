@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify"
-import { getRecipe, getRecipeHouseholdId } from "../services/mealie-client.js"
-import { computeIngredientHash, shouldEstimate } from "../services/estimator.js"
+import { getRecipe, getRecipeHouseholdId, patchRecipe } from "../services/mealie-client.js"
+import { buildManualAckPatch, computeIngredientHash, hasManualCalories, shouldEstimate } from "../services/estimator.js"
 import { estimateAndTag } from "../services/tagging.js"
 import { logger } from "../utils/logger.js"
 import { slugQueue } from "../utils/slug-queue.js"
@@ -23,14 +23,19 @@ async function processEstimate(slug: string): Promise<void> {
 
     const householdId = getRecipeHouseholdId(recipe)
     const hash = computeIngredientHash(recipe)
-    const { calories, tagSlugs, perServingNutrients, matchedCount, unmatchedCount } =
+    if (hasManualCalories(recipe)) {
+      await patchRecipe(slug, buildManualAckPatch(recipe, hash), householdId)
+      handle.complete("manual", ["Preserved manually entered nutrition"])
+      return
+    }
+    const { calories, status, tagSlugs, perServingNutrients, matchedCount, unmatchedCount } =
       await estimateAndTag(recipe, hash, householdId)
 
     logger.info({ slug, calories, tags: tagSlugs }, "On-demand estimation complete")
     handle.complete("processed", [
-      unmatchedCount > 0
+      status === "incomplete"
         ? `Nutrition incomplete: ${unmatchedCount} unmatched ingredient(s)`
-        : `Set calories: ${calories ?? "?"} kcal/serving`,
+        : `Nutrition ${status}: ${calories ?? "?"} kcal/serving`,
       `Auto-tags: ${tagSlugs.join(", ")}`,
     ], { nutrients: perServingNutrients, matchedCount, unmatchedCount })
   } catch (err) {

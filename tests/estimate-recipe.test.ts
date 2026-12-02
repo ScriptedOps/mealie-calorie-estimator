@@ -115,12 +115,13 @@ describe("estimateRecipe", () => {
   })
 
   it("reports unparsed ingredients and ingredients with no quantity", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => emptyHitsResponse())
     const result = await estimateRecipe(makeRecipe([
       { ...ingredient("peanut butter", 0), quantity: null },
       { ...ingredient("salt", 0), food: null, display: "salt to taste" },
     ]))
 
-    expect(result.unmatchedIngredients).toEqual(["peanut butter", "salt to taste"])
+    expect(result.unmatchedIngredients).toEqual(["peanut butter", "salt"])
     expect(result.perServingNutrients.kcalPer100g).toBeNull()
   })
 
@@ -250,7 +251,7 @@ describe("estimateRecipe", () => {
       enableLlm()
       const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
         if (isLlmCall(input)) return llmResponse({ kcal: 43, protein: 3 })
-        if (queryOf(input) === "Kirschtomaten OFF") return hitsResponse({ "energy-kcal_100g": 220 }, "Pizza")
+        if (queryOf(input) === "Kirschtomaten OFF") return hitsResponse({ "energy-kcal_100g": 220 }, "Kirschtomaten OFF")
         return emptyHitsResponse()
       })
 
@@ -281,7 +282,7 @@ describe("estimateRecipe", () => {
     it("falls back to Open Food Facts when set to llm but the LLM is disabled", async () => {
       config.estimate.nutrientSource = "llm"
       vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-        hitsResponse({ "energy-kcal_100g": 257 }, "Feta"),
+        hitsResponse({ "energy-kcal_100g": 257 }, "Feta Fallback"),
       )
 
       const result = await estimateRecipe(makeRecipe([ingredient("Feta Fallback", 100)]))

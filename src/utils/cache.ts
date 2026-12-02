@@ -131,20 +131,30 @@ function upsert(table: string, keyCol: string, key: string, valCol: string, val:
   scheduleSave()
 }
 
-export function getCachedNutrients(foodName: string): NutrientSet | undefined {
-  const key = normalizeKey(foodName)
-  const raw = getRow<string>("nutrient_cache", "food_name", key, "nutrients")
+interface CachedNutrition {
+  nutrients: NutrientSet
+  productName?: string | null
+}
+
+export function getCachedProductNutrition(foodName: string): CachedNutrition | undefined {
+  const raw = getRow<string>("nutrient_cache", "food_name", normalizeKey(foodName), "nutrients")
   if (raw === undefined) return undefined
   try {
-    return JSON.parse(raw) as NutrientSet
+    const value = JSON.parse(raw) as CachedNutrition | NutrientSet
+    if (!value || typeof value !== "object") return undefined
+    return "nutrients" in value ? value : { nutrients: value }
   } catch {
     return undefined
   }
 }
 
-export function setCachedNutrients(foodName: string, nutrients: NutrientSet): void {
-  const key = normalizeKey(foodName)
-  upsert("nutrient_cache", "food_name", key, "nutrients", JSON.stringify(nutrients))
+export function getCachedNutrients(foodName: string): NutrientSet | undefined {
+  return getCachedProductNutrition(foodName)?.nutrients
+}
+
+export function setCachedNutrients(foodName: string, nutrients: NutrientSet, productName?: string | null): void {
+  const value = productName === undefined ? nutrients : { nutrients, productName }
+  upsert("nutrient_cache", "food_name", normalizeKey(foodName), "nutrients", JSON.stringify(value))
 }
 
 export function isUnmatchedFood(foodName: string): boolean {

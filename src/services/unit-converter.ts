@@ -71,12 +71,17 @@ export function convertToGrams(quantity: number, unit: MealieUnit | null): numbe
 }
 
 function standardUnitToGrams(quantity: number, unit: string): number | null {
-  const u = unit.toLowerCase().trim()
-  if (u === "g" || u === "gram" || u === "grams") return quantity
-  if (u === "kg" || u === "kilogram" || u === "kilograms") return quantity * 1000
-  if (u === "ml" || u === "milliliter" || u === "milliliters") return quantity
-  if (u === "l" || u === "liter" || u === "liters") return quantity * 1000
-  if (u === "oz" || u === "ounce" || u === "ounces") return quantity * 28.35
-  if (u === "lb" || u === "lbs" || u === "pound" || u === "pounds") return quantity * 453.592
+  const name = unit.toLowerCase().trim()
+  if (name === "ml" || name === "milliliter" || name === "milliliters") return quantity
+  if (name === "l" || name === "liter" || name === "liters") return quantity * 1000
+  return massInGrams(quantity, name)
+}
+
+export function massInGrams(quantity: number, unit: string): number | null {
+  const name = unit.toLowerCase().trim()
+  if (/^(?:g|grams?|gramms?)$/.test(name)) return quantity
+  if (/^(?:kg|kilograms?)$/.test(name)) return quantity * 1000
+  if (/^(?:oz|ounces?)$/.test(name)) return quantity * 28.35
+  if (/^(?:lbs?|pounds?)$/.test(name)) return quantity * 453.592
   return null
 }

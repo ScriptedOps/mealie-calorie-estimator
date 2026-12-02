@@ -1,4 +1,4 @@
-import type { NutrientSet, MealieNutrition, MealieTag, MealieRecipe } from "../types.js"
+import type { NutrientSet, MealieNutrition, MealieTag, MealieRecipe, EstimateStatus } from "../types.js"
 import { config } from "../config.js"
 import { getOrCreateTags, patchRecipe } from "./mealie-client.js"
 import { estimateRecipe, buildNutritionPatch, hasManualCalories, buildManualAckPatch } from "./estimator.js"
@@ -17,7 +17,7 @@ export function getCalorieTag(kcal: number | null): string | null {
 export function getDigestibilityTag(nutrients: NutrientSet): string {
   const { kcalPer100g, fatPer100g } = nutrients
 
-  if (kcalPer100g === null || fatPer100g === null) return "Digest:Unknown"
+  if (kcalPer100g === null || kcalPer100g <= 0 || fatPer100g === null) return "Digest:Unknown"
 
   const fatCalPct = (fatPer100g * 9 / kcalPer100g) * 100
 
@@ -118,6 +118,7 @@ export async function estimateAndTag(
   householdId?: string | null,
 ): Promise<{
   calories: number | null
+  status: EstimateStatus
   tagSlugs: string[]
   perServingNutrients: NutrientSet
   matchedCount: number
@@ -129,14 +130,16 @@ export async function estimateAndTag(
   const {
     calorie_estimator_total_kcal: _previousTotal,
     calorie_estimator_llm_ingredients: _previousLlmIngredients,
+    calorie_estimator_written_nutrition: _previousNutrition,
     calorie_estimator_note: previousNote,
     ...carriedExtras
   } = recipe.extras ?? {}
-  const preserveManual = result.unmatchedCount > 0
-    && (hasManualCalories(recipe) || previousNote?.startsWith("Manual —"))
+  const preserveManual = hasManualCalories(recipe) || previousNote?.startsWith("Manual —")
   if (preserveManual) {
     delete nutritionPatch.nutrition
-    nutritionPatch.extras.calorie_estimator_note = buildManualAckPatch(recipe, hash).extras.calorie_estimator_note
+    delete nutritionPatch.extras.calorie_estimator_written_nutrition
+    delete nutritionPatch.extras.calorie_estimator_total_kcal
+    nutritionPatch.extras.calorie_estimator_note = previousNote ?? buildManualAckPatch(recipe, hash).extras.calorie_estimator_note
   }
   await patchRecipe(recipe.slug, {
     ...nutritionPatch,
@@ -145,6 +148,7 @@ export async function estimateAndTag(
   }, householdId)
   return {
     calories: result.perServingNutrients.kcalPer100g,
+    status: result.status,
     tagSlugs,
     perServingNutrients: result.perServingNutrients,
     matchedCount: result.matchedCount,

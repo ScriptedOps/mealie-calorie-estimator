@@ -41,6 +41,17 @@ async function processBackfill(): Promise<void> {
           const hash = computeIngredientHash(recipe)
           const existingHash = recipe.extras?.calorie_estimator_hash
 
+          if (hasManualCalories(recipe) && (existingHash !== hash
+            || !recipe.extras?.calorie_estimator_note?.startsWith("Manual —"))) {
+            const patch = buildManualAckPatch(recipe, hash)
+            await patchRecipe(slug, patch, householdId)
+            manual++
+            handle.complete("manual", [
+              "Preserved manually entered nutrition",
+            ])
+            return
+          }
+
           if (existingHash === hash) {
             if (tagsAreComplete(recipe)) {
               skipped++
@@ -73,23 +84,13 @@ async function processBackfill(): Promise<void> {
             return
           }
 
-          if (hasManualCalories(recipe)) {
-            const patch = buildManualAckPatch(recipe, hash)
-            await patchRecipe(slug, patch, householdId)
-            manual++
-            handle.complete("manual", [
-              `Preserved manual calories: ${recipe.nutrition?.calories ?? "?"} kcal`,
-            ])
-            return
-          }
-
-          const { calories, tagSlugs, perServingNutrients, matchedCount, unmatchedCount } =
+          const { calories, status, tagSlugs, perServingNutrients, matchedCount, unmatchedCount } =
             await estimateAndTag(recipe, hash, householdId)
           updated++
           handle.complete("processed", [
-            unmatchedCount > 0
+            status === "incomplete"
               ? `Nutrition incomplete: ${unmatchedCount} unmatched ingredient(s)`
-              : `Set calories: ${calories ?? "?"} kcal/serving`,
+              : `Nutrition ${status}: ${calories ?? "?"} kcal/serving`,
             `Auto-tags: ${tagSlugs.join(", ")}`,
           ], { nutrients: perServingNutrients, matchedCount, unmatchedCount })
         })
