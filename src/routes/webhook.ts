@@ -91,7 +91,9 @@ async function processWebhook(slug: string): Promise<void> {
       await estimateAndTag(recipe, hash, householdId)
     logger.info({ slug, calories, tags: tagSlugs }, "Updated recipe nutrition and tags")
     handle.complete("processed", [
-      `Set calories: ${calories ?? "?"} kcal/serving`,
+      unmatchedCount > 0
+        ? `Nutrition incomplete: ${unmatchedCount} unmatched ingredient(s)`
+        : `Set calories: ${calories ?? "?"} kcal/serving`,
       `Auto-tags: ${tagSlugs.join(", ")}`,
     ], { nutrients: perServingNutrients, matchedCount, unmatchedCount })
   } catch (err) {

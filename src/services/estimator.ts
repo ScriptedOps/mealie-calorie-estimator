@@ -15,7 +15,7 @@ export function computeIngredientHash(recipe: MealieRecipe): string {
   for (const ing of recipe.recipeIngredient) {
     const qty = ing.quantity ?? 0
     const unitName = ing.unit?.name ?? ""
-    const foodName = ing.food?.name ?? ""
+    const foodName = ing.food?.name || ingredientText(ing)
     parts.push(`${qty}|${unitName}|${foodName}`)
   }
 
@@ -99,12 +99,17 @@ interface IngredientOutcome {
   llmEstimated: boolean
 }
 
+function ingredientText(ing: MealieIngredient): string {
+  return ing.display?.trim() || ing.originalText?.trim() || ing.note?.trim() || ""
+}
+
 async function evaluateIngredient(ing: MealieIngredient): Promise<IngredientOutcome | null> {
-  const foodName = ing.food?.name
+  const foodName = ing.food?.name?.trim()
   const quantity = ing.quantity
 
-  if (!foodName || quantity == null || quantity <= 0) {
-    return null
+  if (!foodName || quantity == null || !Number.isFinite(quantity) || quantity <= 0) {
+    const name = foodName || ingredientText(ing)
+    return name ? { foodName: name, grams: null, nutrients: null, llmEstimated: false } : null
   }
 
   let grams = convertToGrams(quantity, ing.unit)
@@ -148,11 +153,17 @@ async function fromLlm(foodName: string): Promise<ResolvedNutrients | null> {
   return { nutrients, llmEstimated: true }
 }
 
+type NutrientProvider = (foodName: string, unitName?: string) => Promise<ResolvedNutrients | null>
+
 async function resolveNutrients(foodName: string, unitName?: string): Promise<ResolvedNutrients | null> {
-  if (config.estimate.nutrientSource === "llm") {
-    return (await fromLlm(foodName)) ?? (await fromOpenFoodFacts(foodName, unitName))
+  const providers: NutrientProvider[] = config.estimate.nutrientSource === "llm"
+    ? [fromLlm, fromOpenFoodFacts]
+    : [fromOpenFoodFacts, fromLlm]
+  for (const provider of providers) {
+    const result = await provider(foodName, unitName)
+    if (result) return result
   }
-  return (await fromOpenFoodFacts(foodName, unitName)) ?? (await fromLlm(foodName))
+  return null
 }
 
 export async function estimateRecipe(recipe: MealieRecipe): Promise<EstimateResult> {
@@ -180,6 +191,8 @@ export async function estimateRecipe(recipe: MealieRecipe): Promise<EstimateResu
       llmEstimated: outcome.llmEstimated,
     })
   }
+
+  if (unmatchedNames.length > 0) totalNutrients = emptyNutrients()
 
   const servings = positiveOrNull(recipe.recipeServings) ?? positiveOrNull(recipe.recipeYieldQuantity) ?? 1
   const perServingNutrients = divideByServings(totalNutrients, servings)
@@ -229,10 +242,6 @@ export function buildManualAckPatch(recipe: MealieRecipe, hash: string): Nutriti
   }
 }
 
-function n(v: number | null): string {
-  return v != null ? v.toString() : ""
-}
-
 export function buildNutritionPatch(
   result: EstimateResult,
   hash: string,
@@ -250,8 +259,9 @@ export function buildNutritionPatch(
     extras.calorie_estimator_llm_ingredients = JSON.stringify(llmIngredients)
   }
 
-  const p = result.perServingNutrients
-  const totalKcal = result.totalNutrients.kcalPer100g
+  const incomplete = result.unmatchedCount > 0
+  const p = incomplete ? emptyNutrients() : result.perServingNutrients
+  const totalKcal = incomplete ? null : result.totalNutrients.kcalPer100g
   if (totalKcal !== null && totalKcal > 0) {
     extras.calorie_estimator_total_kcal = totalKcal.toString()
   }
@@ -261,21 +271,21 @@ export function buildNutritionPatch(
   }
 
   const nutrition: Partial<MealieNutrition> = {}
-  const add = (key: keyof MealieNutrition, val: string) => {
-    if (val !== "") nutrition[key] = val
+  const add = (key: keyof MealieNutrition, value: number | null) => {
+    if (incomplete || value !== null) nutrition[key] = value?.toString() ?? null
   }
 
-  add("calories", n(p.kcalPer100g))
-  add("proteinContent", n(p.proteinPer100g))
-  add("carbohydrateContent", n(p.carbsPer100g))
-  add("fatContent", n(p.fatPer100g))
-  add("saturatedFatContent", n(p.saturatedFatPer100g))
-  add("transFatContent", n(p.transFatPer100g))
-  add("unsaturatedFatContent", n(p.unsaturatedFatPer100g))
-  add("fiberContent", n(p.fiberPer100g))
-  add("sugarContent", n(p.sugarPer100g))
-  add("sodiumContent", n(p.sodiumPer100g))
-  add("cholesterolContent", n(p.cholesterolPer100g))
+  add("calories", p.kcalPer100g)
+  add("proteinContent", p.proteinPer100g)
+  add("carbohydrateContent", p.carbsPer100g)
+  add("fatContent", p.fatPer100g)
+  add("saturatedFatContent", p.saturatedFatPer100g)
+  add("transFatContent", p.transFatPer100g)
+  add("unsaturatedFatContent", p.unsaturatedFatPer100g)
+  add("fiberContent", p.fiberPer100g)
+  add("sugarContent", p.sugarPer100g)
+  add("sodiumContent", p.sodiumPer100g)
+  add("cholesterolContent", p.cholesterolPer100g)
 
   return { nutrition, extras }
 }
