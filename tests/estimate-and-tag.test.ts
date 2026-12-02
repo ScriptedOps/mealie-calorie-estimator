@@ -47,6 +47,7 @@ describe("estimateAndTag", () => {
   beforeEach(() => {
     vi.mocked(patchRecipe).mockClear()
     vi.mocked(estimateRecipe).mockResolvedValue({
+      status: "complete",
       slug: "test",
       servings: 4,
       totalNutrients: nutrients(2000),
@@ -89,6 +90,7 @@ describe("estimateAndTag", () => {
 
   it("clears stale estimated nutrition and calorie tags for an incomplete recipe", async () => {
     vi.mocked(estimateRecipe).mockResolvedValue({
+      status: "incomplete",
       slug: "test",
       servings: 4,
       totalNutrients: nutrients(null),
@@ -122,6 +124,7 @@ describe("estimateAndTag", () => {
 
   it("leaves acknowledged manual nutrition intact when a rerun is incomplete", async () => {
     vi.mocked(estimateRecipe).mockResolvedValue({
+      status: "incomplete",
       slug: "test",
       servings: 4,
       totalNutrients: nutrients(null),
@@ -148,6 +151,7 @@ describe("estimateAndTag", () => {
 
   it("drops the previous calorie total when the new estimate has none", async () => {
     vi.mocked(estimateRecipe).mockResolvedValue({
+      status: "complete",
       slug: "test",
       servings: 4,
       totalNutrients: nutrients(null),

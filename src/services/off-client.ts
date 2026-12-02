@@ -1,6 +1,6 @@
 import { config } from "../config.js"
 import { logger } from "../utils/logger.js"
-import { getCachedNutrients, setCachedNutrients } from "../utils/cache.js"
+import { getCachedProductNutrition, setCachedNutrients } from "../utils/cache.js"
 import { waitForRateLimit, RateLimitType } from "../utils/rate-limiter.js"
 import type { OffProduct, OffSearchResult, OffProductResult, NutrientSet } from "../types.js"
 
@@ -10,7 +10,7 @@ export interface OffLookupResult {
   productName: string | null
 }
 
-const OFF_NUTRIENT_FIELDS = ["code", "product_name", "nutriments", "no_nutrition_data"].join(",")
+const OFF_NUTRIENT_FIELDS = ["code", "product_name", "brands", "nutriments", "no_nutrition_data"].join(",")
 
 const MAX_CANDIDATES = 5
 
@@ -131,30 +131,48 @@ function normalizeName(name: string): string {
   return name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()
 }
 
-export async function lookupNutrients(foodName: string, unitName?: string): Promise<OffLookupResult> {
-  const cached = getCachedNutrients(foodName)
-  if (cached && typeof cached.kcalPer100g === "number" && cached.kcalPer100g <= 900
-    && Object.values(cached).every((value) => value === null || (Number.isFinite(value) && value >= 0))) {
-    logger.debug({ foodName }, "Cache hit for food")
-    return { nutrients: cached, matched: true, productName: foodName }
-  }
-
+export async function lookupNutrients(
+  foodName: string, unitName?: string, requireRelevantName = false,
+): Promise<OffLookupResult> {
   let searchTerm = foodName.trim()
   const unit = unitName?.trim().toLowerCase()
   if (unit && searchTerm.toLowerCase().startsWith(`${unit} `)) {
     searchTerm = searchTerm.slice(unit.length).trim()
   }
 
-  const candidates = searchTerm ? await searchProducts(searchTerm) : []
   const normalizedTerm = normalizeName(searchTerm)
+  const relevant = (name: string | null | undefined): boolean => {
+    if (!requireRelevantName) return true
+    return typeof name === "string" && Boolean(normalizedTerm)
+      && ` ${normalizeName(name)} `.includes(` ${normalizedTerm} `)
+  }
+
+  const matchingName = (product: OffProduct): string | null => {
+    const name = typeof product.product_name === "string" ? product.product_name : null
+    if (relevant(name)) return name
+    if (!name || typeof product.brands !== "string") return null
+    return product.brands.split(",").map((brand) => `${brand.trim()} ${name}`).find(relevant) ?? null
+  }
+
+  const cached = getCachedProductNutrition(foodName)
+  const nutrientData = cached?.nutrients
+  if (nutrientData && relevant(cached?.productName) && typeof nutrientData.kcalPer100g === "number"
+    && nutrientData.kcalPer100g <= 900
+    && Object.values(nutrientData).every((value) => value === null || (Number.isFinite(value) && value >= 0))) {
+    logger.debug({ foodName }, "Cache hit for food")
+    return { nutrients: nutrientData, matched: true, productName: cached?.productName ?? foodName }
+  }
+
+  const candidates = searchTerm ? await searchProducts(searchTerm) : []
   const exact = (product: OffProduct) => typeof product.product_name === "string"
     && normalizeName(product.product_name) === normalizedTerm
   candidates.sort((a, b) => Number(exact(b)) - Number(exact(a)))
 
   const fetchedCodes = new Set<string>()
   for (const candidate of candidates) {
+    let productName = matchingName(candidate)
+    if (candidate.product_name && !relevant(productName)) continue
     let nutrients = extractNutrients(candidate)
-    let productName = candidate.product_name ?? null
     const code = candidate.code
     if ((!nutrients || !hasMacronutrients(nutrients)) && typeof code === "string"
       && /^\d+$/.test(code) && !fetchedCodes.has(code)) {
@@ -162,13 +180,13 @@ export async function lookupNutrients(foodName: string, unitName?: string): Prom
       const product = await fetchProduct(code)
       if (product) {
         nutrients = extractNutrients(product)
-        productName = product.product_name || productName
+        productName = product.product_name ? matchingName(product) : productName
       }
     }
 
-    if (nutrients) {
+    if (nutrients && relevant(productName)) {
       logger.debug({ foodName, product: productName }, "OFF match found")
-      setCachedNutrients(foodName, nutrients)
+      setCachedNutrients(foodName, nutrients, productName)
       return { nutrients, matched: true, productName }
     }
   }

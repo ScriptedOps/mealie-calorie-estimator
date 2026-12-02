@@ -7,6 +7,7 @@ export interface MealieIngredient {
   title: string | null
   originalText: string | null
   referenceId?: string | null
+  referencedRecipe?: { slug?: string; name?: string } | null
 }
 
 export interface MealieUnit {
@@ -77,6 +78,7 @@ export interface OffSearchResult {
 export interface OffProduct {
   code?: string
   product_name?: string
+  brands?: string
   nutriments?: Record<string, unknown>
   no_nutrition_data?: boolean | string
 }
@@ -117,15 +119,31 @@ export interface NutrientSet {
   cholesterolPer100g: number | null
 }
 
+export type EstimateStatus = "complete" | "estimated" | "incomplete"
+export type NutrientSource = "AFCD" | "AUSNUT" | "Open Food Facts" | "water" | "LLM"
+
+export interface IngredientProvenance {
+  input: string
+  quantity: number | null
+  quantityMethod: "structured" | "text" | "range-midpoint" | "unspecified"
+  approximateQuantity: boolean
+  massMethod: "weighed" | "food-density" | "average-edible-weight" | "seasoning-estimate" | "llm" | null
+  nutrientSource: NutrientSource | null
+  foodRecord?: string
+  approximateFoodMatch?: boolean
+}
+
 export interface IngredientMatch {
   name: string
   grams: number | null
   matched: boolean
   nutrients: NutrientSet | null
   llmEstimated?: boolean
+  provenance?: IngredientProvenance
 }
 
 export interface EstimateResult {
+  status: EstimateStatus
   slug: string
   servings: number | null
   totalNutrients: NutrientSet

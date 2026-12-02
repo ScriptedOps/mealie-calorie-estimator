@@ -59,6 +59,13 @@ export const config = {
     maxTokensNutrients: Number.parseInt(process.env.LLM_MAX_TOKENS_NUTRIENTS || "200", 10),
   },
 
+  cooking: {
+    measurementSystem: process.env.COOKING_MEASUREMENTS === "legacy" ? "legacy" : "au",
+    seasoningGrams: Number(process.env.COOKING_SEASONING_GRAMS ?? "0.5"),
+    afcdPath: process.env.AFCD_DATA_PATH || "",
+    ausnutPath: process.env.AUSNUT_DATA_PATH || "",
+  },
+
   estimate: {
     strategy: (process.env.ESTIMATE_STRATEGY || "all") as "all" | "tagged",
     tag: process.env.ESTIMATE_TAG || "estimate",

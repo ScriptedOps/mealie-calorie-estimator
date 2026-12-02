@@ -114,27 +114,28 @@ export async function estimateNutrients(foodName: string): Promise<NutrientSet |
 
     const json = JSON.parse(content.replace(/```json\n?|\n?```/g, ""))
 
+    const nutrient = (value: unknown): number | null =>
+      typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null
     const nutrients: NutrientSet = {
-      kcalPer100g: Number(json.kcal) || null,
-      proteinPer100g: Number(json.protein) || null,
-      carbsPer100g: Number(json.carbs) || null,
-      fatPer100g: Number(json.fat) || null,
-      saturatedFatPer100g: Number(json.saturatedFat) || null,
-      transFatPer100g: Number(json.transFat) || null,
+      kcalPer100g: nutrient(json.kcal),
+      proteinPer100g: nutrient(json.protein),
+      carbsPer100g: nutrient(json.carbs),
+      fatPer100g: nutrient(json.fat),
+      saturatedFatPer100g: nutrient(json.saturatedFat),
+      transFatPer100g: nutrient(json.transFat),
       unsaturatedFatPer100g: null,
-      fiberPer100g: Number(json.fiber) || null,
-      sugarPer100g: Number(json.sugar) || null,
-      sodiumPer100g: Number(json.sodium) || null,
-      cholesterolPer100g: Number(json.cholesterol) || null,
+      fiberPer100g: nutrient(json.fiber),
+      sugarPer100g: nutrient(json.sugar),
+      sodiumPer100g: nutrient(json.sodium),
+      cholesterolPer100g: nutrient(json.cholesterol),
     }
 
-    if (nutrients.fatPer100g !== null) {
-      const s = nutrients.saturatedFatPer100g ?? 0
-      const t = nutrients.transFatPer100g ?? 0
-      nutrients.unsaturatedFatPer100g = Math.round((nutrients.fatPer100g - s - t) * 10) / 10
+    const { fatPer100g: fat, saturatedFatPer100g: saturated, transFatPer100g: trans } = nutrients
+    if (fat !== null && saturated !== null && trans !== null && fat >= saturated + trans) {
+      nutrients.unsaturatedFatPer100g = Math.round((fat - saturated - trans) * 10) / 10
     }
 
-    if (nutrients.kcalPer100g !== null && nutrients.kcalPer100g > 0) {
+    if (nutrients.kcalPer100g !== null && nutrients.kcalPer100g <= 900) {
       setCachedLlmNutrients(foodName, nutrients)
       logger.debug({ foodName, kcal: nutrients.kcalPer100g }, "LLM nutrient estimate obtained")
       return nutrients

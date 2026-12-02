@@ -45,6 +45,17 @@ async function processWebhook(slug: string): Promise<void> {
     const hash = computeIngredientHash(recipe)
     const existingHash = recipe.extras?.calorie_estimator_hash
 
+    if (hasManualCalories(recipe) && (existingHash !== hash
+      || !recipe.extras?.calorie_estimator_note?.startsWith("Manual —"))) {
+      logger.info({ slug, calories: recipe.nutrition?.calories }, "Manual calories detected, acknowledging without overwriting")
+      const patch = buildManualAckPatch(recipe, hash)
+      await patchRecipe(slug, patch, householdId)
+      handle.complete("manual", [
+        "Preserved manually entered nutrition",
+      ])
+      return
+    }
+
     if (existingHash === hash) {
       if (tagsAreComplete(recipe)) {
         logger.info({ slug }, "Tags up to date, skipping")
@@ -77,23 +88,13 @@ async function processWebhook(slug: string): Promise<void> {
       return
     }
 
-    if (hasManualCalories(recipe)) {
-      logger.info({ slug, calories: recipe.nutrition?.calories }, "Manual calories detected, acknowledging without overwriting")
-      const patch = buildManualAckPatch(recipe, hash)
-      await patchRecipe(slug, patch, householdId)
-      handle.complete("manual", [
-        `Preserved manual calories: ${recipe.nutrition?.calories ?? "?"} kcal`,
-      ])
-      return
-    }
-
-    const { calories, tagSlugs, perServingNutrients, matchedCount, unmatchedCount } =
+    const { calories, status, tagSlugs, perServingNutrients, matchedCount, unmatchedCount } =
       await estimateAndTag(recipe, hash, householdId)
     logger.info({ slug, calories, tags: tagSlugs }, "Updated recipe nutrition and tags")
     handle.complete("processed", [
-      unmatchedCount > 0
+      status === "incomplete"
         ? `Nutrition incomplete: ${unmatchedCount} unmatched ingredient(s)`
-        : `Set calories: ${calories ?? "?"} kcal/serving`,
+        : `Nutrition ${status}: ${calories ?? "?"} kcal/serving`,
       `Auto-tags: ${tagSlugs.join(", ")}`,
     ], { nutrients: perServingNutrients, matchedCount, unmatchedCount })
   } catch (err) {
